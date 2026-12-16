@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from aiogram import Dispatcher, F, types
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -183,7 +184,17 @@ async def planner_callback(callback: types.CallbackQuery) -> None:
         logger.error("Planner action failed before commit.")
         await callback.message.answer("Не удалось сохранить изменение. Попробуйте ещё раз.")
         return
-    # Send only after commit. Old buttons remain safe because they use immutable IDs.
+    # Keep edit prompts separate so that replies still target the correct task.
+    if action in {"done", "buy", "tasks", "shopping"}:
+        try:
+            await callback.message.edit_text(text, reply_markup=markup, parse_mode=None)
+            return
+        except TelegramBadRequest as error:
+            reason = error.message.lower()
+            if "message is not modified" in reason:
+                return
+            if "message can't be edited" not in reason and "message to edit not found" not in reason:
+                raise
     await callback.message.answer(text, reply_markup=markup, parse_mode=None)
 
 

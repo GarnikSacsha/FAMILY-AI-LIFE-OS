@@ -537,6 +537,37 @@ async def cmd_calendar(message: types.Message) -> None:
 register_planner_handlers(dp)
 
 
+_GROUP_REQUEST = re.compile(
+    r"^(?:пожалуйста[ ,]+|будь ласка[ ,]+)?(?:"
+    r"schedule|remind|запланируй|заплануй|напомни|нагадай|запиши|запомни|запам[’']ятай|добавь|додай|создай|створи|поставь|постав|"
+    r"покажи|отмени|скасуй|подтверждаю|підтверджую|подтвердить|отмена|отменить|категория|"
+    r"список покупок|список закупів|задачи|завдання|расходы|витрати|бюджет|"
+    r"что у нас (?:на|сегодня|завтра)|що у нас (?:на|сьогодні|завтра)|"
+    r"(?:сколько|скільки) (?:мы |ми )?(?:потратили|витратили|расходов|витрат)|"
+    r"потратил[аи]?|витратив|витратила|не забыть|не забути|купить|купити)\b",
+    re.IGNORECASE,
+)
+
+
+def group_request(text: str, domain: str) -> bool:
+    value = text.strip()
+    if re.match(r"^(?:ты|ти|вы|ви|а ты|а ти)\b", value, re.I):
+        return False
+    if "?" in value and MainOrchestrator._is_task_completion_request(value):
+        return False
+    return bool(
+        value.startswith("/")
+        or _GROUP_REQUEST.match(value)
+        or MainOrchestrator._EXPENSE_AMOUNT.search(value)
+        or re.fullmatch(MainOrchestrator._EXPENSE_NUMBER, value)
+        or (domain == "finance" and MainOrchestrator._EXPENSE_LINE.match(value))
+        or MainOrchestrator._is_explicit_task_request(value)
+        or MainOrchestrator._is_task_completion_request(value)
+        or domain in {"health", "calendar", "personal_memory"}
+        or (domain == "finance" and re.match(r"^(?:сколько|скільки|какие|які|что|що)\b", value, re.I))
+    )
+
+
 @dp.message()
 async def handle_user_message(message: types.Message) -> None:
     if message.from_user is None:
@@ -609,6 +640,44 @@ async def handle_user_message(message: types.Message) -> None:
                 has_photo=bool(message.photo),
                 has_document=bool(message.document),
             )
+            if actor.chat_type in {"group", "supergroup"}:
+                if not (text.strip() or message.photo or message.document):
+                    return
+                reply = getattr(message, "reply_to_message", None)
+                sender = getattr(reply, "from_user", None)
+                mentions = re.findall(r"(?<!\w)@(\w+)", text)
+                addressed = bool(sender and sender.id == bot.id)
+                if mentions:
+                    if _telegram_bot_username is None:
+                        _telegram_bot_username = (await bot.me()).username
+                    username = (_telegram_bot_username or "").casefold()
+                    if username not in {name.casefold() for name in mentions}:
+                        return
+                    addressed = True
+                    text = re.sub(rf"@{re.escape(username)}\b", "", text, flags=re.I).strip(" ,:")
+                if re.match(r"^(?:family|фэмили|фемили)\b", text, re.I):
+                    addressed = True
+                    text = re.sub(r"^(?:family|фэмили|фемили)\b[ ,:]*", "", text, flags=re.I)
+                if sender and not addressed:
+                    return
+                if not (addressed or message.photo or message.document or group_request(text, domain)):
+                    if not re.match(
+                        r"^(?:(?:в|на|о|об|через)\s+)?(?:\d|утром|вечером|завтра|сегодня|сьогодні|вранці|"
+                        r"вечері|отмени|не надо|забудь|понед|втор|сред|четв|пятн|субб|воскрес)",
+                        text.strip(),
+                        re.I,
+                    ):
+                        return
+                    if not await SharedMemoryTools.get_pending_action(
+                        session,
+                        household_id=actor.household_id,
+                        telegram_chat_id=actor.chat_id,
+                        initiated_by_user_id=actor.user_id,
+                    ):
+                        return
+                domain = MainOrchestrator.domain_for_message(
+                    text, has_photo=bool(message.photo), has_document=bool(message.document)
+                )
             if shared_context_enabled and message.photo and domain == "health":
                 # A food photo intentionally posted in the authorized family
                 # group may be analyzed, but it is not added to personal health

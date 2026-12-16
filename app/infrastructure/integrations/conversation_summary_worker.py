@@ -4,10 +4,12 @@ from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot
+from sqlalchemy import select
 
 from app.agents.memory.agent import SharedMemoryAgent, format_summary
 from app.config.settings import settings
 from app.domains.memory.models import SharedConversationSummary
+from app.domains.planning.models import Task
 from app.infrastructure.database.session import AsyncSessionLocal
 from app.tools.finance_tools import FinanceTools
 from app.tools.memory_tools import SharedMemoryTools
@@ -258,7 +260,6 @@ async def create_daily_summaries(
     async with AsyncSessionLocal() as session:
         households = await SharedMemoryTools.shared_households(session)
 
-    memory_agent = agent or SharedMemoryAgent()
     created: list[SharedConversationSummary] = []
     for household in households:
         zone = ZoneInfo(household.timezone or "Europe/Kyiv")
@@ -303,23 +304,6 @@ async def create_daily_summaries(
                 offset += len(batch)
         if not messages:
             continue
-        structured_data: dict[str, list[str]] = {
-            "decisions": [],
-            "actions": [],
-            "money": [],
-            "open_questions": [],
-            "facts": [],
-            "suggestions": [],
-        }
-        for offset in range(0, len(messages), settings.CHAT_SUMMARY_MAX_MESSAGES):
-            chunk = messages[offset : offset + settings.CHAT_SUMMARY_MAX_MESSAGES]
-            chunk_data = await memory_agent.summarize_messages(
-                [{"author": message.author_name, "content": message.content} for message in chunk]
-            )
-            for key in structured_data:
-                for item in chunk_data.get(key, []):
-                    if item not in structured_data[key]:
-                        structured_data[key].append(item)
         async with AsyncSessionLocal.begin() as session:
             if await SharedMemoryTools.summary_exists(
                 session,
@@ -328,6 +312,32 @@ async def create_daily_summaries(
                 period_key=period_key,
             ):
                 continue
+            # Chat contains drafts, repeated prompts and stale confirmations.
+            # Only report persisted household activity in the cutoff window.
+            start = local_start.astimezone(timezone.utc)
+            end = local_end.astimezone(timezone.utc)
+            tasks = await session.scalars(
+                select(Task.title)
+                .where(
+                    Task.owner_type == "household",
+                    Task.owner_id == household.id,
+                    Task.is_completed.is_(False),
+                    Task.created_at >= start,
+                    Task.created_at < end,
+                )
+                .order_by(Task.created_at, Task.id)
+                .limit(11)
+            )
+            titles = list(tasks)
+            spending = await FinanceTools.get_spending_summary(session, household.id, start, end)
+            structured_data = {
+                "actions": titles[:10] + (["Остальные задачи — /tasks"] if len(titles) > 10 else []),
+                "money": [
+                    f"Расходы: {values['total_expense']} {currency}"
+                    for currency, values in spending["currencies"].items()
+                ],
+            }
+            meaningful = any(structured_data.values())
             summary = await SharedMemoryTools.save_summary(
                 session,
                 household_id=household.id,
@@ -340,7 +350,11 @@ async def create_daily_summaries(
                 window_ended_at=local_end,
                 source_messages=messages,
             )
-        created.append(summary)
+            if not meaningful:
+                summary.delivery_status = "delivered"
+                summary.delivered_at = current
+        if meaningful:
+            created.append(summary)
     return created
 
 
