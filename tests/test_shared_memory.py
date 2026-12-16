@@ -532,7 +532,8 @@ async def test_persisted_summary_preserves_visual_sections() -> None:
 
 
 @pytest.mark.asyncio
-async def test_daily_summary_uses_full_transcript_and_recovers_previous_day(monkeypatch) -> None:
+@pytest.mark.parametrize("has_activity", [True, False])
+async def test_daily_summary_uses_saved_activity_and_recovers_previous_day(monkeypatch, has_activity) -> None:
     engine, factory = await _memory_database()
     household_id, user_id = await _seed_family(factory)
     chat_id = -100123
@@ -563,6 +564,24 @@ async def test_daily_summary_uses_full_transcript_and_recovers_previous_day(monk
         user_message.created_at = day
         assistant_message.created_at = day + timedelta(minutes=1)
 
+        if has_activity:
+            for title, done in [("Молоко", True), ("Корм", False)]:
+                session.add(
+                    Task(
+                        owner_id=household_id,
+                        owner_type="household",
+                        creator_id=user_id,
+                        title=title,
+                        is_completed=done,
+                        created_at=day,
+                    )
+                )
+            session.add(
+                FinancialTransaction(
+                    owner_type="household", owner_id=household_id, occurred_at=day, merchant="Кофе", amount=95
+                )
+            )
+
     agent = SharedMemoryAgent()
     agent.summarize_messages = AsyncMock(
         return_value={
@@ -584,11 +603,10 @@ async def test_daily_summary_uses_full_transcript_and_recovers_previous_day(monk
         agent=agent,
     )
 
-    assert len(summaries) == 1
-    assert [call.args[0] for call in agent.summarize_messages.await_args_list] == [
-        [{"author": "Саша", "content": "Нужно уточнить билеты."}],
-        [{"author": "Family", "content": "Напомню вечером."}],
-    ]
+    assert len(summaries) == int(has_activity)
+    agent.summarize_messages.assert_not_awaited()
+    if has_activity:
+        assert summaries[0].structured_data == {"actions": ["Корм"], "money": ["Расходы: 95.00 UAH"]}
     assert await create_daily_summaries(now=datetime(2026, 8, 5, 8, tzinfo=timezone.utc), agent=agent) == []
     await engine.dispose()
 

@@ -27,9 +27,24 @@ class _GroupMessage:
 
 
 @pytest.mark.asyncio
-async def test_delivered_shared_response_is_queued_when_context_persistence_fails(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Что у нас на завтра?",
+        "350 грн продукты",
+        "23150",
+        "250 гривень",
+        "Напомни завтра позвонить",
+        "Создай задачу купить молоко",
+        "Family, привет",
+        "@family_bot привет",
+    ],
+)
+async def test_delivered_shared_response_is_queued_when_context_persistence_fails(monkeypatch, request_text) -> None:
     """A delivered group reply must remain recoverable after a database failure."""
     message = _GroupMessage()
+    message.text = request_text
+    monkeypatch.setattr("app.telegram.bot._telegram_bot_username", "family_bot")
     actor = ActorContext(
         user_id=uuid.uuid4(),
         telegram_id=message.from_user.id,
@@ -68,3 +83,44 @@ async def test_delivered_shared_response_is_queued_when_context_persistence_fail
         message_type="text",
         content="Завтра без встреч.",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "Но видишь Маша не отвечает",
+        "Галочка на садыбу ?",
+        "Забукаю",
+        "Ну шо тут",
+        "Ты купил корм?",
+        "Ти витратив 350 грн?",
+        "@PackChoOi ти лучне натери спроси за корм",
+        "Договорились",
+    ],
+)
+async def test_group_conversation_stays_quiet(text, monkeypatch):
+    message = _GroupMessage()
+    message.text = text
+    actor = ActorContext(
+        user_id=uuid.uuid4(),
+        telegram_id=message.from_user.id,
+        household_id=uuid.uuid4(),
+        chat_id=message.chat.id,
+        chat_type="group",
+    )
+
+    @asynccontextmanager
+    async def fake_uow():
+        yield object()
+
+    monkeypatch.setattr("app.telegram.bot._telegram_bot_username", "family_bot")
+    with (
+        patch("app.telegram.bot.unit_of_work", new=fake_uow),
+        patch("app.telegram.bot._resolve_actor", new=AsyncMock(return_value=actor)),
+        patch("app.telegram.bot.MainOrchestrator.process_user_message", AsyncMock()) as process,
+    ):
+        await handle_user_message(message)
+        process.assert_not_awaited()
+        assert not message.answers

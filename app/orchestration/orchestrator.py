@@ -170,7 +170,7 @@ class MainOrchestrator:
                     raise RuntimeError("Finance confirmation was not persisted.")
                 await ConfirmationTools.complete(confirmation)
                 await session.flush()
-                return "💳 Расход сохранён. Синхронизация с Google Sheets поставлена в очередь."
+                return "💳 Расход сохранён."
             if confirmation.action_type == "calendar_delete":
                 await GoogleWorkspaceTools.delete_calendar_event(
                     session,
@@ -1651,8 +1651,7 @@ class MainOrchestrator:
                     single_result = successful[0]
                     return (
                         f"💳 Записал расход: **{single_result['amount']} {single_result['currency']}** — "
-                        f"**{single_result['merchant']}** ({single_result['category']}).\n"
-                        "Синхронизация с Google Sheets поставлена в очередь."
+                        f"**{single_result['merchant']}** ({single_result['category']})."
                     )
                 if successful:
                     lines = [
@@ -1660,11 +1659,7 @@ class MainOrchestrator:
                         f"**{transaction_result['merchant']}** ({transaction_result['category']})"
                         for transaction_result in successful
                     ]
-                    return (
-                        "💳 Записал расходы:\n"
-                        + "\n".join(lines)
-                        + "\nСинхронизация с Google Sheets поставлена в очередь."
-                    )
+                    return "💳 Записал расходы:\n" + "\n".join(lines)
                 if transaction_results and all(result.get("status") == "DUPLICATE" for result in transaction_results):
                     return "💳 Эти расходы уже были записаны ранее."
 

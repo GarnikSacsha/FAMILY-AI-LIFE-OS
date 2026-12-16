@@ -114,9 +114,12 @@ async def test_callback_resolves_clicker_and_commits_before_reply():
         patch("app.telegram.planner.unit_of_work", factory.begin),
         patch("app.telegram.planner.IdentityService.resolve_actor", AsyncMock(return_value=actor)) as resolve,
         patch.object(CallbackQuery, "answer", AsyncMock()),
-        patch.object(Message, "answer", new=answer),
+        patch.object(Message, "edit_text", AsyncMock(side_effect=answer)) as edited,
+        patch.object(Message, "answer", AsyncMock()) as sent,
     ):
         await planner_callback(callback)
+        edited.assert_awaited_once()
+        sent.assert_not_awaited()
     assert resolve.call_args.kwargs["telegram_user_id"] == 123
     await engine.dispose()
 

@@ -97,7 +97,6 @@ async def select_expense_category(
         raise RuntimeError("Expense was not persisted.")
     stamp = datetime.fromisoformat(expense["occurred_at"]).astimezone(ZoneInfo(confirmation.payload["timezone"]))
     response = f"💳 Расход сохранён: {expense['amount']:g} грн · {category} · {stamp:%d.%m.%Y}."
-    response += "\nСинхронизация с Google Sheets поставлена в очередь."
     if index + 1 < len(confirmation.payload["expenses"]):
         confirmation.payload = {**confirmation.payload, "next_expense": index + 1}
         confirmation.status = "pending"
